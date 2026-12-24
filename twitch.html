@@ -16,7 +16,7 @@
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       overflow: hidden;
     }
-    #player, iframe {
+    #player, #player iframe, iframe {
       position: absolute;
       inset: 0;
       width: 100%;
@@ -58,7 +58,7 @@
   <div id="player" hidden></div>
   <script>
     (function () {
-      var PARENT = 'mohdali236.github.io';
+      var DEFAULT_PARENT = 'mohdali236.github.io';
       var params = new URLSearchParams(window.location.search);
       var raw = params.get('video') || params.get('vod') || '';
       raw = String(raw).trim();
@@ -67,20 +67,140 @@
         document.getElementById('err').style.display = 'block';
         return;
       }
-      var src =
-        'https://player.twitch.tv/?video=' +
-        encodeURIComponent(raw) +
-        '&parent=' +
-        encodeURIComponent(PARENT) +
-        '&autoplay=false';
-      var iframe = document.createElement('iframe');
-      iframe.src = src;
-      iframe.allowFullscreen = true;
-      iframe.setAttribute('allow', 'autoplay; fullscreen');
-      iframe.title = 'Twitch VOD';
+
+      var host = window.location.hostname || DEFAULT_PARENT;
+      var parents = [host];
+      if (parents.indexOf(DEFAULT_PARENT) === -1) parents.push(DEFAULT_PARENT);
+
+      var initTime = Number(params.get('t') || params.get('time') || 0);
+      if (!isFinite(initTime) || initTime < 0) initTime = 0;
+
       var mount = document.getElementById('player');
       mount.hidden = false;
-      mount.appendChild(iframe);
+
+      var player = null;
+      var isReady = false;
+      var pollTimer = null;
+
+      function emitState() {
+        if (!player || !isReady) return;
+        var currentTime = 0;
+        var duration = 0;
+        var paused = true;
+        try {
+          var ct = Number(player.getCurrentTime());
+          if (isFinite(ct) && ct >= 0) currentTime = ct;
+        } catch (e) {}
+        try {
+          var d = Number(player.getDuration());
+          if (isFinite(d) && d > 0) duration = d;
+        } catch (e) {}
+        try {
+          paused = Boolean(player.isPaused());
+        } catch (e) {}
+
+        var payload = JSON.stringify({
+          type: 'clipr_player_state',
+          currentTime: currentTime,
+          duration: duration,
+          paused: paused,
+          ready: true
+        });
+        try {
+          if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+            window.ReactNativeWebView.postMessage(payload);
+          }
+        } catch (e) {}
+        try {
+          if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+            window.parent.postMessage(payload, '*');
+          }
+        } catch (e) {}
+      }
+
+      function handleCommand(rawCmd) {
+        if (!player || !isReady) return;
+        var cmd = rawCmd;
+        if (typeof rawCmd === 'string') {
+          try { cmd = JSON.parse(rawCmd); } catch (e) { return; }
+        }
+        if (!cmd || typeof cmd !== 'object') return;
+        try {
+          if (cmd.type === 'seek') {
+            var t = Number(cmd.time);
+            if (isFinite(t) && t >= 0) {
+              player.seek(t);
+              setTimeout(emitState, 120);
+            }
+          } else if (cmd.type === 'play') {
+            player.play();
+            setTimeout(emitState, 120);
+          } else if (cmd.type === 'pause') {
+            player.pause();
+            setTimeout(emitState, 120);
+          } else if (cmd.type === 'getState') {
+            emitState();
+          }
+        } catch (e) {}
+      }
+
+      window.__cliprPlayerCommand = handleCommand;
+      window.addEventListener('message', function (ev) { handleCommand(ev && ev.data); });
+      document.addEventListener('message', function (ev) { handleCommand(ev && ev.data); });
+
+      function mountIframeFallback() {
+        var src =
+          'https://player.twitch.tv/?video=' +
+          encodeURIComponent(raw) +
+          '&parent=' +
+          encodeURIComponent(host) +
+          '&autoplay=false';
+        var iframe = document.createElement('iframe');
+        iframe.src = src;
+        iframe.allowFullscreen = true;
+        iframe.setAttribute('allow', 'autoplay; fullscreen');
+        iframe.title = 'Twitch VOD';
+        mount.innerHTML = '';
+        mount.appendChild(iframe);
+      }
+
+      function initInteractive() {
+        if (!window.Twitch || !window.Twitch.Player) {
+          mountIframeFallback();
+          return;
+        }
+        try {
+          player = new window.Twitch.Player('player', {
+            video: raw,
+            parent: parents,
+            width: '100%',
+            height: '100%',
+            autoplay: false
+          });
+          var P = window.Twitch.Player;
+          player.addEventListener(P.READY, function () {
+            isReady = true;
+            if (initTime > 0) {
+              try { player.seek(initTime); } catch (e) {}
+            }
+            emitState();
+            if (pollTimer) clearInterval(pollTimer);
+            pollTimer = setInterval(emitState, 500);
+          });
+          [P.PLAY, P.PLAYING, P.PAUSE, P.SEEK, P.ENDED].forEach(function (ev) {
+            if (ev) player.addEventListener(ev, emitState);
+          });
+        } catch (e) {
+          mountIframeFallback();
+        }
+      }
+
+      var script = document.createElement('script');
+      script.src = 'https://player.twitch.tv/js/embed/v1.js';
+      script.async = true;
+      script.onload = initInteractive;
+      script.onerror = mountIframeFallback;
+      document.head.appendChild(script);
     })();
   </script>
 </body>

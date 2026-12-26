@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow" />
   <title>Clipr AI — Twitch preview</title>
+  <link rel="preconnect" href="https://player.twitch.tv" crossorigin />
+  <link rel="preconnect" href="https://assets.twitch.tv" crossorigin />
   <style>
     html, body {
       margin: 0;
@@ -82,12 +84,47 @@
       var player = null;
       var isReady = false;
       var pollTimer = null;
+      var playRetryTimer = null;
+      var pendingSeek = null;
+      var pendingPlayState = null;
+      var lastDesiredPlay = null;
+      var lastEventPlayback = '';
+
+      function clearPauseLock() {
+        try { window.__cliprPauseWanted = false; } catch (e) {}
+        try {
+          if (window.__cliprPauseTimer) {
+            clearInterval(window.__cliprPauseTimer);
+            window.__cliprPauseTimer = null;
+          }
+        } catch (e) {}
+      }
+
+      function clearPlayRetry() {
+        if (playRetryTimer) {
+          clearTimeout(playRetryTimer);
+          playRetryTimer = null;
+        }
+      }
+
+      function readPlayback() {
+        try {
+          if (player && typeof player.getPlayerState === 'function') {
+            var st = player.getPlayerState();
+            if (st && typeof st.playback === 'string' && st.playback) {
+              return st.playback;
+            }
+          }
+        } catch (e) {}
+        return lastEventPlayback || '';
+      }
 
       function emitState() {
         if (!player || !isReady) return;
         var currentTime = 0;
         var duration = 0;
         var paused = true;
+        var playback = readPlayback();
         try {
           var ct = Number(player.getCurrentTime());
           if (isFinite(ct) && ct >= 0) currentTime = ct;
@@ -105,6 +142,7 @@
           currentTime: currentTime,
           duration: duration,
           paused: paused,
+          playback: playback,
           ready: true
         });
         try {
@@ -120,12 +158,28 @@
       }
 
       function handleCommand(rawCmd) {
-        if (!player || !isReady) return;
         var cmd = rawCmd;
         if (typeof rawCmd === 'string') {
           try { cmd = JSON.parse(rawCmd); } catch (e) { return; }
         }
         if (!cmd || typeof cmd !== 'object') return;
+        if (cmd.type === 'play') {
+          clearPauseLock();
+          lastDesiredPlay = 'play';
+        } else if (cmd.type === 'pause') {
+          lastDesiredPlay = 'pause';
+          clearPlayRetry();
+        }
+        // Commands arriving before READY (first 1-2s on mobile) are queued and flushed on READY.
+        if (!player || !isReady) {
+          if (cmd.type === 'seek') {
+            var st = Number(cmd.time);
+            if (isFinite(st) && st >= 0) pendingSeek = st;
+          } else if (cmd.type === 'play' || cmd.type === 'pause') {
+            pendingPlayState = cmd.type;
+          }
+          return;
+        }
         try {
           if (cmd.type === 'seek') {
             var t = Number(cmd.time);
@@ -134,8 +188,21 @@
               setTimeout(emitState, 120);
             }
           } else if (cmd.type === 'play') {
+            clearPlayRetry();
             player.play();
             setTimeout(emitState, 120);
+            // iOS WKWebView after app backgrounding can drop the first play() while waking up.
+            // Retry once after 650ms only if the user still wants play and Twitch is still paused.
+            playRetryTimer = setTimeout(function () {
+              playRetryTimer = null;
+              if (lastDesiredPlay !== 'play' || window.__cliprPauseWanted || !player || !isReady) return;
+              try {
+                if (player.isPaused()) {
+                  player.play();
+                  setTimeout(emitState, 120);
+                }
+              } catch (e) {}
+            }, 650);
           } else if (cmd.type === 'pause') {
             player.pause();
             setTimeout(emitState, 120);
@@ -182,14 +249,42 @@
           var P = window.Twitch.Player;
           player.addEventListener(P.READY, function () {
             isReady = true;
-            if (initTime > 0) {
-              try { player.seek(initTime); } catch (e) {}
+            var startSeek = pendingSeek != null ? pendingSeek : (initTime > 0 ? initTime : null);
+            pendingSeek = null;
+            if (startSeek != null) {
+              try { player.seek(startSeek); } catch (e) {}
+            }
+            var queuedPlay = pendingPlayState;
+            pendingPlayState = null;
+            if (queuedPlay === 'play' && !window.__cliprPauseWanted) {
+              handleCommand({ type: 'play' });
+            } else if (queuedPlay === 'pause') {
+              handleCommand({ type: 'pause' });
             }
             emitState();
             if (pollTimer) clearInterval(pollTimer);
             pollTimer = setInterval(emitState, 500);
           });
-          [P.PLAY, P.PLAYING, P.PAUSE, P.SEEK, P.ENDED].forEach(function (ev) {
+          if (P.PLAYING) {
+            player.addEventListener(P.PLAYING, function () {
+              lastEventPlayback = 'Playing';
+              clearPlayRetry();
+              emitState();
+            });
+          }
+          if (P.PAUSE) {
+            player.addEventListener(P.PAUSE, function () {
+              lastEventPlayback = 'Idle';
+              emitState();
+            });
+          }
+          if (P.ENDED) {
+            player.addEventListener(P.ENDED, function () {
+              lastEventPlayback = 'Ended';
+              emitState();
+            });
+          }
+          [P.PLAY, P.SEEK, P.PLAYBACK_BLOCKED].forEach(function (ev) {
             if (ev) player.addEventListener(ev, emitState);
           });
         } catch (e) {

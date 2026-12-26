@@ -74,6 +74,7 @@
 
       var initTime = Number(params.get('t') || params.get('time') || 0);
       if (!isFinite(initTime) || initTime < 0) initTime = 0;
+      var showControls = params.get('controls') !== '0';
 
       var mount = document.getElementById('player');
       mount.hidden = false;
@@ -154,7 +155,7 @@
           encodeURIComponent(raw) +
           '&parent=' +
           encodeURIComponent(host) +
-          '&autoplay=false';
+          '&autoplay=false' + (showControls ? '' : '&controls=false');
         var iframe = document.createElement('iframe');
         iframe.src = src;
         iframe.allowFullscreen = true;
@@ -175,7 +176,8 @@
             parent: parents,
             width: '100%',
             height: '100%',
-            autoplay: false
+            autoplay: false,
+            controls: showControls
           });
           var P = window.Twitch.Player;
           player.addEventListener(P.READY, function () {

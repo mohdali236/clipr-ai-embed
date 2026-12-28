@@ -78,6 +78,20 @@
       if (!isFinite(initTime) || initTime < 0) initTime = 0;
       var showControls = params.get('controls') !== '0';
 
+      // Twitch Embed v1 ignores player.seek() issued at READY while the player is still
+      // paused (it stays at 0:00 and can start from a stale position on Play). Passing the
+      // start offset as the constructor "time" option ("1h2m3s") makes the player boot at
+      // that position, so a background-return reload lands on the saved playhead.
+      function formatTwitchTime(seconds) {
+        var total = Math.floor(Number(seconds));
+        if (!isFinite(total) || total <= 0) return null;
+        var h = Math.floor(total / 3600);
+        var m = Math.floor((total % 3600) / 60);
+        var sec = total % 60;
+        return h + 'h' + m + 'm' + sec + 's';
+      }
+      var initTimeParam = formatTwitchTime(initTime);
+
       var mount = document.getElementById('player');
       mount.hidden = false;
 
@@ -244,7 +258,8 @@
             width: '100%',
             height: '100%',
             autoplay: false,
-            controls: showControls
+            controls: showControls,
+            time: initTimeParam || undefined
           });
           var P = window.Twitch.Player;
           player.addEventListener(P.READY, function () {
